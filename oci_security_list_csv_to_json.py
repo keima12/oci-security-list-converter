@@ -27,7 +27,6 @@ SERVICE_FIELDS = ["direction", "cidr", "protocol", "dst_min", "dst_max",
 COMBINED_FIELDS = ["direction", "cidr", "address_type", "protocol", "dst_min",
                    "dst_max", "type", "code", "stateless", "description"]
 PROTOCOLS = {"tcp": "6", "udp": "17", "icmp": "1", "all": "all"}
-PROTOCOL_ORDER = {code: index for index, code in enumerate(PROTOCOLS.values())}
 
 
 def checked_int(value, low, high, field):
@@ -220,6 +219,29 @@ def check_unconverted_report(input_dir):
         entries = report.get(direction)
         if not isinstance(entries, list) or entries:
             raise ValueError(f"{path}: {direction}の未変換ルールが残るか、配列形式が不正です。{guidance}")
+    return report.get("split_order")
+
+
+def merge_split_rows(tables, order, direction):
+    """Read each CSV in row order, using the export's file sequence if available."""
+    if order is None:
+        return [row for rows in tables.values() for row in rows]
+    sequence = order.get(direction) if isinstance(order, dict) else None
+    if not isinstance(sequence, list) or any(
+            not isinstance(name, str) or (name not in CSV_FIELDS and name != "service")
+            for name in sequence):
+        raise ValueError(f"unconverted-rules.json: split_order の {direction} が不正です")
+
+    # An edited file may have fewer rows than before or additional rows.
+    streams = {name: iter(rows) for name, rows in tables.items()}
+    merged = []
+    for name in sequence:
+        row = next(streams[name], None) if name in streams else None
+        if row is not None:
+            merged.append(row)
+    for stream in streams.values():
+        merged.extend(stream)
+    return merged
 
 
 def format_json_rule(rule, direction):
@@ -254,7 +276,7 @@ def format_json_rule(rule, direction):
 
 
 def convert_all(input_dir, output_dir, force):
-    check_unconverted_report(input_dir)
+    split_order = check_unconverted_report(input_dir)
     rules = {"ingress": [], "egress": []}
     combined_path = input_dir / "rules.csv"
     legacy_paths = [input_dir / f"{name}.csv" for name in [*CSV_FIELDS, "service"]]
@@ -267,15 +289,19 @@ def convert_all(input_dir, output_dir, force):
         service_path = input_dir / "service.csv"
         if service_path.exists() or service_path.is_symlink():
             inputs.append((service_path, "service"))
+    tables = {direction: {} for direction in rules}
     for path, protocol in inputs:
         if not path.is_file():
             raise ValueError(f"入力CSVがありません: {path}")
+        for direction in rules:
+            tables[direction][protocol] = []
         for direction, rule in read_csv(path, protocol):
-            rules[direction].append(rule)
-    # Stable sorting groups protocols and preserves input order within each.
-    # In split mode, legacy CSV rows precede service.csv rows; keep duplicates.
+            tables[direction][protocol].append(rule)
     for direction in rules:
-        rules[direction].sort(key=lambda rule: PROTOCOL_ORDER[rule["protocol"]])
+        if "rules" in tables[direction]:
+            rules[direction] = tables[direction]["rules"]
+        else:
+            rules[direction] = merge_split_rows(tables[direction], split_order, direction)
 
     paths = {key: output_dir / f"{key}.json" for key in rules}
     existing = [str(path) for path in paths.values() if path.exists()]

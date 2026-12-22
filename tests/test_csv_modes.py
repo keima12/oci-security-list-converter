@@ -68,6 +68,32 @@ class CsvModeTests(unittest.TestCase):
                     for direction in ("ingress", "egress")}
         self.assertEqual(self.imported(base.ROOT / "examples/combined"), expected)
 
+    def test_mixed_protocol_order_and_csv_edits(self):
+        rules = {d: [base.make_rule(d, "17", description="A"),
+                     base.make_service_rule(d, "all", description="B"),
+                     base.make_rule(d, "6", description="C"),
+                     base.make_rule(d, "17", description="D"),
+                     base.make_rule(d, "6", description="C")] for d in ("ingress", "egress")}
+        for split in (False, True):
+            output, count = self.export(rules, split=split, output=self.work / str(split))
+            self.assertEqual(count, 0)
+            self.assertEqual(self.imported(output, output / "original"), rules)
+            name = "udp" if split else "rules"
+            rows = self.rows(output, name)
+            self.assertEqual([r["description"] for r in rows], list("AD" if split else "ABCDC") * 2)
+            # Swap UDP rows in split mode, or interleave directions and reverse
+            # the mixed protocols in combined mode.
+            edited = [rows[1], rows[0], *rows[2:]] if split else [
+                rows[i] for i in (4, 5, 3, 6, 2, 7, 1, 8, 0, 9)]
+            with (output / (name + ".csv")).open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(edited)
+            result = self.imported(output, output / "edited")
+            self.assertEqual([r["description"] for r in result["ingress"]],
+                             list("DBCAC" if split else "CDCBA"))
+            self.assertEqual(result["egress"], rules["egress"])
+
     def test_default_empty_writes_only_header_and_complete_report(self):
         output, count = self.export()
         self.assertEqual(count, 0)

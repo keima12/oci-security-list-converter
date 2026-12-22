@@ -260,6 +260,9 @@ def export_csv(args):
     tables = {name: [] for name in schemas}
     excluded_count = 0
     report = {"format_version": 1, "status": "complete", "ingress": [], "egress": []}
+    # Store only the sequence of file names. Row order inside each CSV stays editable.
+    if "rules" not in tables:
+        report["split_order"] = {"ingress": [], "egress": []}
     for direction, entries in (("ingress", ingress), ("egress", egress)):
         for index, item in enumerate(entries, start=1):
             try:
@@ -277,6 +280,7 @@ def export_csv(args):
                     tables["rules"].append(combined)
                 else:
                     tables[name].append(converted)
+                    report["split_order"][direction].append(name)
     unconverted_count = len(report["ingress"]) + len(report["egress"])
     if unconverted_count:
         report["status"] = "partial"

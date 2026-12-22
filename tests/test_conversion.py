@@ -852,7 +852,7 @@ class ConversionTests(unittest.TestCase):
                     self.import_csv(self.write_tables({"service": [self.service_row(protocol)]}))
                 self.assertFalse((self.work / "json").exists())
 
-    def test_import_sorts_protocols_stably_after_separate_service_file(self):
+    def test_import_preserves_service_row_order_without_export_metadata(self):
         tables = {"tcp": [self.row("tcp")], "all": [self.row("all")], "service": [
             self.service_row("all", description="service all first"),
             self.service_row("tcp", description="service tcp first"),
@@ -861,10 +861,11 @@ class ConversionTests(unittest.TestCase):
         ]}
         actual = self.import_csv(self.write_tables(tables))["ingress"]
         self.assertEqual(actual, [make_rule("ingress", "6"),
+                                 make_rule("ingress", "all"),
+                                 make_service_rule("ingress", "all", description="service all first"),
                                  make_service_rule("ingress", "6", description="service tcp first"),
-                                 make_service_rule("ingress", "6", description="service tcp second"),
-                                 make_service_rule("ingress", "1"), make_rule("ingress", "all"),
-                                 make_service_rule("ingress", "all", description="service all first")])
+                                 make_service_rule("ingress", "1"),
+                                 make_service_rule("ingress", "6", description="service tcp second")])
 
     def test_partial_get_report_preserves_original_hyphenated_rules_and_indices(self):
         invalid_ingress = hyphen_keys(make_service_rule("ingress", "6", tcpOptions={
@@ -1092,7 +1093,12 @@ class ConversionTests(unittest.TestCase):
         from_get = self.export(get=ROOT / "examples/oci-get.json")
         self.assert_complete_report(from_get)
         self.assertEqual(self.import_csv(from_get), expected)
-        self.assertEqual(self.import_csv(ROOT / "examples/csv", output=self.work / "example-json"), expected)
+        # These hand-written examples have no split_order. Read service.csv last.
+        legacy = self.import_csv(ROOT / "examples/csv", output=self.work / "example-json")
+        for direction, rows in expected.items():
+            key = "sourceType" if direction == "ingress" else "destinationType"
+            self.assertEqual(legacy[direction], [r for r in rows if r[key] == "CIDR_BLOCK"] +
+                             [r for r in rows if r[key] == "SERVICE_CIDR_BLOCK"])
         self.assertEqual(len(self.read_table(from_get, "service")), 2)
         self.assertEqual(sum(len(self.read_table(from_get, name))
                              for name in ("tcp", "udp", "icmp", "all", "service")), 12)
